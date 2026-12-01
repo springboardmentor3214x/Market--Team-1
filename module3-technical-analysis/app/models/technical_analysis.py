@@ -11,7 +11,9 @@ class TechnicalAnalysisRequest(BaseModel):
 
 class TechnicalIndicators(BaseModel):
     close: float
+    sma_5: float
     sma_20: float
+    sma_50: float | None
     ema_12: float
     ema_20: float
     ema_26: float
@@ -20,7 +22,6 @@ class TechnicalIndicators(BaseModel):
     macd_signal: float
     macd_histogram: float
     historical_volatility: float
-
 
 
 class TechnicalSignals(BaseModel):
@@ -36,14 +37,11 @@ class TechnicalSignals(BaseModel):
     historical_volatility: float
 
 
-
-
 class TechnicalConditions(BaseModel):
     latest_date: str | None
     conditions_detected: list[str]
     explanations: list[str]
     condition_count: int
-
 
 
 class DataQuality(BaseModel):

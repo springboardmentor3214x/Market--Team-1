@@ -5,6 +5,7 @@ import matplotlib
 matplotlib.use("Agg")
 
 import matplotlib.pyplot as plt
+import pandas as pd
 
 
 # Folder where generated charts will be stored
@@ -18,9 +19,11 @@ def generate_technical_charts(df, symbol: str) -> dict:
     """
 
     required_columns = [
-        "date", "close", "SMA_20", "EMA_20",
-        "RSI_14", "macd", "signal",
-        "histogram", "Volatility"
+        "date", "close",
+        "SMA_5", "SMA_20", "SMA_50",
+        "EMA_20", "RSI_14",
+        "macd", "signal", "histogram",
+        "Volatility"
     ]
 
     missing = [
@@ -35,7 +38,7 @@ def generate_technical_charts(df, symbol: str) -> dict:
         raise ValueError("No data available for chart generation.")
 
     data = df.copy()
-    data["date"] = __import__("pandas").to_datetime(data["date"])
+    data["date"] = pd.to_datetime(data["date"])
 
     chart_paths = {}
 
@@ -43,7 +46,9 @@ def generate_technical_charts(df, symbol: str) -> dict:
     fig, ax = plt.subplots(figsize=(12, 6))
 
     ax.plot(data["date"], data["close"], label="Closing Price")
+    ax.plot(data["date"], data["SMA_5"], label="SMA 5")
     ax.plot(data["date"], data["SMA_20"], label="SMA 20")
+    ax.plot(data["date"], data["SMA_50"], label="SMA 50")
     ax.plot(data["date"], data["EMA_20"], label="EMA 20")
 
     ax.set_title(f"{symbol} - Price, SMA and EMA")

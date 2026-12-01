@@ -23,7 +23,7 @@ def run_technical_analysis(
 
     1. Fetch real historical data from Module 2.
     2. Preserve data validation and source metadata.
-    3. Calculate technical indicators.
+    3. Calculate SMA, EMA, RSI, MACD and volatility.
     4. Generate technical signals.
     5. Detect technical conditions.
     6. Return a structured analysis result.
@@ -40,54 +40,63 @@ def run_technical_analysis(
 
     close = df["close"]
 
-    # Step 3: Calculate technical indicators
+    # Step 3: Calculate Simple Moving Averages
+    df["SMA_5"] = calculate_sma(close, 5)
     df["SMA_20"] = calculate_sma(close, 20)
+    df["SMA_50"] = calculate_sma(close, 50)
 
+    # Step 4: Calculate Exponential Moving Averages
     df["EMA_12"] = calculate_ema(close, 12)
     df["EMA_20"] = calculate_ema(close, 20)
     df["EMA_26"] = calculate_ema(close, 26)
 
+    # Step 5: Calculate RSI
     df["RSI_14"] = calculate_rsi(close, 14)
 
+    # Step 6: Calculate MACD
     macd = calculate_macd(close)
 
-    # Preserve metadata before joining MACD
     saved_attrs = df.attrs.copy()
-
     df = df.join(macd)
-
-    # Restore metadata after joining
     df.attrs.update(saved_attrs)
 
+    # Step 7: Calculate historical volatility
     df["Volatility"] = calculate_historical_volatility(
         close, 20
     )
 
-    # Step 4: Generate technical signals
+    # Step 8: Generate technical signals
     signals = generate_signals(df)
 
-    # Step 5: Detect technical conditions
+    # Step 9: Detect technical conditions
     conditions = detect_technical_conditions(df)
 
-    # Step 6: Prepare latest indicator values
+    # Step 10: Prepare latest indicator values
     latest = df.iloc[-1]
 
+    def safe_round(value, digits=2):
+        if value is None or not __import__("math").isfinite(float(value)):
+            return None
+        return round(float(value), digits)
+
     indicators = {
-        "close": round(float(latest["close"]), 2),
-        "sma_20": round(float(latest["SMA_20"]), 2),
-        "ema_12": round(float(latest["EMA_12"]), 2),
-        "ema_20": round(float(latest["EMA_20"]), 2),
-        "ema_26": round(float(latest["EMA_26"]), 2),
-        "rsi_14": round(float(latest["RSI_14"]), 2),
-        "macd": round(float(latest["macd"]), 4),
-        "macd_signal": round(float(latest["signal"]), 4),
-        "macd_histogram": round(float(latest["histogram"]), 4),
-        "historical_volatility": round(
-            float(latest["Volatility"]), 4
+        "close": safe_round(latest["close"]),
+        "sma_5": safe_round(latest["SMA_5"]),
+        "sma_20": safe_round(latest["SMA_20"]),
+        "sma_50": safe_round(latest["SMA_50"]),
+        "ema_12": safe_round(latest["EMA_12"]),
+        "ema_20": safe_round(latest["EMA_20"]),
+        "ema_26": safe_round(latest["EMA_26"]),
+        "rsi_14": safe_round(latest["RSI_14"]),
+        "macd": safe_round(latest["macd"], 4),
+        "macd_signal": safe_round(latest["signal"], 4),
+        "macd_histogram": safe_round(latest["histogram"], 4),
+        "historical_volatility": safe_round(
+            latest["Volatility"], 4
         )
     }
 
-    # Step 7: Extract Module 2 validation information
+    # Step 11: Extract Module 2 validation information
     validation = df.attrs.get("validation", {})
     metadata = df.attrs.get("metadata", {})
 
@@ -103,7 +112,7 @@ def run_technical_analysis(
         "retrieved_at": metadata.get("retrieved_at"),
     }
 
-    # Step 8: Return complete analysis
+    # Step 12: Return complete analysis
     return {
         "symbol": str(df.attrs.get("symbol", symbol)),
         "market": df.attrs.get("market", market),
