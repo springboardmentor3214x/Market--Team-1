@@ -1,17 +1,15 @@
-from pydantic_settings import BaseSettings, SettingsConfigDict
+import os
+from dotenv import load_dotenv
+
+load_dotenv()
 
 
-class Settings(BaseSettings):
-    database_url: str = "sqlite:///./stockresearch.db"
-    jwt_secret: str = "dev-only-change-me"
-    jwt_algorithm: str = "HS256"
-    jwt_expire_minutes: int = 60
-    cors_origins: str = "http://localhost:5173"
-    anthropic_api_key: str | None = None
-    llm_model: str = "claude-sonnet-5-5"
-    news_api_key: str | None = None      # optional: https://newsapi.org (check their terms for your use)
-    sec_user_agent: str = "StockResearchDesk student-project contact@example.com"  # SEC requires a contact
-    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+class Settings:
+    DATABASE_URL: str = os.getenv("DATABASE_URL", "sqlite:///./market_analyst.db")
+    JWT_SECRET: str = os.getenv("JWT_SECRET", "dev-only-secret-change-me")
+    JWT_ALGORITHM: str = "HS256"
+    JWT_EXPIRE_MINUTES: int = int(os.getenv("JWT_EXPIRE_MINUTES", "60"))
+    CORS_ORIGINS: list = [o.strip() for o in os.getenv("CORS_ORIGINS", "http://localhost:5173").split(",") if o.strip()]
 
 
 settings = Settings()

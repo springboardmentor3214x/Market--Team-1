@@ -1,0 +1,12 @@
+# Optional: local PostgreSQL. Then set in backend/.env:
+# DATABASE_URL=postgresql+psycopg2://postgres:password@localhost:5432/market_analyst
+services:
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_PASSWORD: password
+      POSTGRES_DB: market_analyst
+    ports: ["5432:5432"]
+    volumes: [pgdata:/var/lib/postgresql/data]
+volumes:
+  pgdata:

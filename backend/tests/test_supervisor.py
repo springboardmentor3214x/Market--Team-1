@@ -1,181 +1,174 @@
-"""Supervisor workflow tests. Data here is synthetic and used ONLY to drive tests; real agents run on it."""
-from dataclasses import replace
+"""Module 7 tests: successful and failing workflow scenarios.
+
+Market data is replaced by TEST-ONLY synthetic data; no network is used.
+Graph tests need `langgraph` (pip install -r requirements.txt) and are skipped otherwise.
+"""
 import numpy as np
 import pandas as pd
 import pytest
-from app.agents import news as news_agent
-from app.agents.schemas import NewsInput, TechnicalOutput
-from app.orchestration.graph import run_research
-from app.orchestration.tools import default_toolbox
-from app.services import market_data as md
 
-ART = [{"title": "Acme wins major cloud contract", "summary": "Acme signed a multi-year deal.", "publisher": "Reuters",
-        "url": "https://x/1", "published_at": "2099-01-01T00:00:00Z", "source_kind": "news_report"}]
+from app.supervisor.nodes import find_conflicts, make_nodes
+from app.supervisor.provider import DataProvider
+from app.supervisor.validation import validate_agent_output
 
 
-def pkg_for(symbol, name, seed, market="NSE", cur="INR", growth=-0.1):
-    idx = pd.bdate_range(end=pd.Timestamp.today().normalize(), periods=252, name="date")
-    c = pd.Series(100 + np.random.default_rng(seed).normal(0, 1, 252).cumsum() + 80, index=idx)
-    df = pd.DataFrame({"open": c, "high": c + 1, "low": c - 1, "close": c, "volume": 1000.0}, index=idx)
-    st = {"income_statement": {"2024-03-31": {"Total Revenue": 1000 * (1 + growth), "Net Income": 90.0},
-                               "2023-03-31": {"Total Revenue": 1000.0, "Net Income": 120.0}},
-          "balance_sheet": {"2024-03-31": {"Total Debt": 500.0, "Stockholders Equity": 600.0}, "2023-03-31": {"Total Debt": 300.0, "Stockholders Equity": 580.0}},
-          "cash_flow": {"2024-03-31": {"Operating Cash Flow": 40.0}, "2023-03-31": {"Operating Cash Flow": 80.0}}}
-    return {"symbol": symbol, "market": market, "period": "1y", "ohlcv": df, "validation": {"issues": []}, "statements": st, "unavailable": [],
-            "provider_reference_ratios": {}, "source": {"provider": "stub", "retrieved_at": "2025-01-01T00:00:00+00:00", "last_trading_date": "x"},
-            "profile": {"symbol": symbol, "name": name, "currency": cur, "sector": "Technology", "beta": 1.1, "shares_outstanding": 10.0, "website": None}}
+def prices(n=150):
+    """TEST DATA ONLY: steadily rising prices so the technical trend is 'upward'."""
+    close = np.linspace(100, 160, n) + np.sin(np.arange(n)) * 0.5
+    return pd.DataFrame({"Date": pd.bdate_range("2026-01-01", periods=n), "Open": close, "High": close * 1.01,
+                         "Low": close * 0.99, "Close": close, "Volume": 1000})
 
 
-def good_news(pkg):
-    got = {"items": ART, "official_items": [], "official_status": "stub", "providers": [{"name": "stub", "status": "ok", "count": 1}]}
-    return news_agent.run(NewsInput(symbol=pkg["symbol"], company_name="Acme Ltd", **got)), got
+WEAK_FIN = {"name": "Test Co", "sector": "IT", "price": 100.0, "eps": 5.0, "book_value_per_share": 20.0,
+            "income": [{"period": "2026-03-31", "revenue": 1000, "net_income": 100, "operating_expense": 500},
+                       {"period": "2025-03-31", "revenue": 1100, "net_income": 150, "operating_expense": 400}],
+            "balance": [{"period": "2026-03-31", "total_debt": 600, "equity": 1000},
+                        {"period": "2025-03-31", "total_debt": 500, "equity": 1000}],
+            "cashflow": [{"period": "2026-03-31", "operating_cash_flow": 80}, {"period": "2025-03-31", "operating_cash_flow": 100}]}
+ARTICLES = [{"title": "Test Co beats estimates as profit surges", "summary": "", "publisher": "Wire",
+             "url": "https://example.com/1", "published_at": "2026-05-01T10:00:00Z"}]
 
 
-def tb(pkg=None, **over):
-    base = replace(default_toolbox(), fetch_data=lambda q, m, p: pkg or pkg_for("ACME.NS", "Acme Ltd", 1), news=good_news)
-    return replace(base, **over)
+def provider(news=None, fin=None, history=None):
+    return DataProvider("INFY", "NSE", "1y",
+                        fetch_history=history or (lambda s, p: prices()),
+                        fetch_financials=fin or (lambda s: WEAK_FIN),
+                        fetch_news=news or (lambda s: ARTICLES))
 
 
-REQ = {"query": "acme", "market": "NSE", "period": "1y", "peers": [], "agents": ["fundamental", "technical", "news", "risk"]}
-go = lambda toolbox, **kw: run_research(REQ if "req" not in kw else kw["req"], toolbox, max_retries=2, retry_delay=0)
+def run(prov, **kw):
+    pytest.importorskip("langgraph")
+    from app.supervisor.workflow import run_research
+    return run_research("Infosys", "INFY", "NSE", "1y", prov, **kw)
 
 
-def states(run):
-    return {r.agent: r for r in run.supervisor.agent_runs}
+# ---------- pure logic (no langgraph needed) ----------
+def test_validation_rejects_empty_and_malformed():
+    assert validate_agent_output("news", {})[0] is False
+    assert validate_agent_output("news", None)[0] is False
+    assert validate_agent_output("news", "text")[0] is False
+    ok, reason = validate_agent_output("technical", {"ticker": "X"})
+    assert not ok and "missing fields" in reason
 
 
-def test_happy_path_runs_all_agents_in_order_and_validates():
-    run = go(tb())
-    s = run.supervisor
-    assert s.status == "completed" and s.plan == ["fundamental", "technical", "news", "risk"] and s.framework == "LangGraph"
-    assert all(r.state in ("ok", "partial") and r.attempts == 1 for r in s.agent_runs)
-    order = [e["node"] for e in s.trace if e["node"] in ("fundamental", "technical", "news", "risk")]
-    assert order == ["fundamental", "technical", "news", "risk"]     # risk only after the others
-    assert set(run.outputs) == {"fundamental", "technical", "news", "risk"} and len(run.sources) >= 3
-    ri = run.report_input()
-    assert set(ri["analyses"]) == {"fundamental", "technical", "news", "risk"} and ri["unavailable"] == []
+def test_conflicts_are_recorded_with_explanation():
+    state = {"agent_status": {"technical": "completed", "fundamental": "completed", "news": "completed"},
+             "technical_result": {"trend": "upward"},
+             "fundamental_result": {"flags": [{"flag": "declining_profitability"}], "metrics": {}},
+             "news_result": {"overall_sentiment": "positive", "conflicts": []}}
+    found = find_conflicts(state)
+    assert {tuple(c["agents"]) for c in found} == {("technical", "fundamental"), ("news", "fundamental")}
+    assert all(c["why_it_matters"] for c in found)
 
 
-def test_two_different_companies_get_their_own_results():
-    a = go(tb(pkg_for("INFY.NS", "Infosys Limited", 1)))
-    b = go(tb(pkg_for("AAPL", "Apple Inc.", 2, "NASDAQ", "USD", growth=0.1)))
-    assert a.supervisor.symbol == "INFY.NS" and b.supervisor.symbol == "AAPL"
-    assert a.outputs["technical"].symbol == "INFY.NS" and b.outputs["technical"].symbol == "AAPL"
-    assert a.outputs["fundamental"].metrics["revenue_growth_yoy"] < 0 < b.outputs["fundamental"].metrics["revenue_growth_yoy"]
-    assert a.outputs["risk"].volatility["annualised"] != b.outputs["risk"].volatility["annualised"]
+def test_no_conflict_when_agent_unavailable():
+    state = {"agent_status": {"technical": "completed", "fundamental": "unavailable", "news": "completed"},
+             "technical_result": {"trend": "upward"}, "fundamental_result": None,
+             "news_result": {"overall_sentiment": "positive", "conflicts": []}}
+    assert find_conflicts(state) == []
 
 
-def test_news_failure_is_retried_then_succeeds():
-    calls = {"n": 0}
-
-    def flaky(pkg):
-        calls["n"] += 1
-        if calls["n"] < 3:   # first two attempts: provider down
-            return news_agent.run(NewsInput(symbol="ACME.NS", company_name="Acme Ltd", items=[],
-                                            providers=[{"name": "stub", "status": "failed", "error": "timeout"}])), {}
-        return good_news(pkg)
-    run = go(tb(news=flaky))
-    r = states(run)["news"]
-    assert r.attempts == 3 and r.state in ("ok", "partial") and run.outputs["news"].items
-    assert any("succeeded after 3 attempts" in w for w in run.supervisor.warnings)
+# ---------- full LangGraph workflow ----------
+def test_all_four_agents_succeed():
+    final = run(provider())
+    d = final["final_data"]
+    assert set(d["agent_status"].values()) == {"completed"}
+    assert all(d[k] for k in ("fundamental", "technical", "news", "risk"))
+    assert d["warnings"] == [] and d["retry_count"] == {a: 0 for a in d["retry_count"]}
 
 
-def test_news_permanent_failure_is_bounded_reported_and_never_invented():
-    calls = {"n": 0}
+def test_news_fails_once_then_retry_succeeds():
+    calls = []
 
-    def down(pkg):
-        calls["n"] += 1
-        return news_agent.run(NewsInput(symbol="ACME.NS", company_name="Acme Ltd", items=[],
-                                        providers=[{"name": "stub", "status": "failed", "error": "timeout"}])), {}
-    run = go(tb(news=down))
-    r = states(run)["news"]
-    assert calls["n"] == 3 and r.attempts == 3 and r.state == "unavailable"          # 1 try + 2 retries, then stop
-    assert run.outputs["news"].items == [] and run.outputs["news"].net_sentiment == "unavailable"
-    assert run.supervisor.status == "partial" and "news" not in run.report_input()["analyses"]
-    assert any("News analysis is unavailable" in w for w in run.supervisor.warnings)
-    assert states(run)["risk"].state in ("ok", "partial")                             # others still completed
+    def flaky(symbol):
+        calls.append(1)
+        if len(calls) == 1:
+            raise RuntimeError("temporary network error")
+        return ARTICLES
 
-
-def test_agent_exception_is_retried_then_marked_error_and_others_continue():
-    def boom(pkg, peers):
-        raise RuntimeError("statement parser crashed")
-    run = go(tb(fundamental=boom))
-    r = states(run)["fundamental"]
-    assert r.state == "error" and r.attempts == 3 and "statement parser crashed" in r.errors[-1]
-    assert "fundamental" not in run.outputs and run.supervisor.status == "partial"
-    assert states(run)["technical"].state in ("ok", "partial") and states(run)["risk"].state in ("ok", "partial")
+    final = run(provider(news=flaky))
+    d = final["final_data"]
+    assert d["agent_status"]["news"] == "completed" and d["retry_count"]["news"] == 1 and len(calls) == 2
+    assert d["news"]["articles"][0]["url"] == "https://example.com/1"
+    # risk must have been recomputed with the news that arrived on retry
+    assert not any("without" in w for w in d["warnings"])
 
 
-def test_invalid_output_is_rejected_not_passed_on():
-    bad = lambda pkg: TechnicalOutput(status="success", summary="looks fine", trend="upward")  # no series / signals
-    run = go(tb(technical=bad))
-    r = states(run)["technical"]
-    assert r.state == "invalid" and r.validation_issues and "technical" not in run.outputs
-    assert any("rejected by validation" in w for w in run.supervisor.warnings)
+def test_news_fails_repeatedly_marked_unavailable_and_others_continue():
+    calls = []
+
+    def always_down(symbol):
+        calls.append(1)
+        raise RuntimeError("provider down")
+
+    final = run(provider(news=always_down))
+    d = final["final_data"]
+    assert d["agent_status"]["news"] == "unavailable"
+    assert len(calls) == 3 and d["retry_count"]["news"] == 2        # 1 attempt + 2 retries, then stop
+    assert d["news"] is None                                           # nothing invented
+    assert d["agent_status"]["technical"] == d["agent_status"]["fundamental"] == "completed"
+    assert d["agent_status"]["risk"] == "completed"
+    assert any("News analysis is unavailable" in w for w in d["warnings"])
+    assert any("news" in m for m in d["risk"]["missing_information"])
 
 
-def test_wrong_output_type_is_rejected():
-    run = go(tb(technical=lambda pkg: {"trend": "upward"}))
-    assert states(run)["technical"].state == "invalid"
+def test_permanent_error_is_not_retried():
+    calls = []
+
+    def bad(symbol):
+        calls.append(1)
+        raise ValueError("No financial data for this ticker")
+
+    d = run(provider(fin=bad))["final_data"]
+    assert d["agent_status"]["fundamental"] == "unavailable" and len(calls) == 1
+    assert d["retry_count"]["fundamental"] == 0
 
 
-def test_company_not_found_stops_early_without_running_agents():
-    def nf(*a):
-        raise md.SymbolNotFound("No NSE-listed company found for 'zzz'.")
-    run = go(tb(fetch_data=nf))
-    s = run.supervisor
-    assert s.status == "failed" and s.failure["type"] == "symbol_not_found" and run.outputs == {}
-    assert not [e for e in s.trace if e["node"] in ("fundamental", "technical", "news", "risk")]
+def test_empty_output_is_flagged_and_not_treated_as_success():
+    pytest.importorskip("langgraph")
+    from app.supervisor.nodes import default_runners
+    prov = provider()
+    runners = default_runners(prov)
+    runners["technical"] = lambda s: {}
+    d = run(prov, runners=runners)["final_data"]
+    assert d["agent_status"]["technical"] == "unavailable"
+    assert "Invalid output: empty output" in d["errors"]["technical"]
+    assert d["technical"] is None and d["agent_status"]["news"] == "completed"
 
 
-def test_data_provider_outage_is_retried_then_reported():
-    n = {"c": 0}
-
-    def down(*a):
-        n["c"] += 1
-        raise md.ProviderError("Yahoo timeout")
-    run = go(tb(fetch_data=down))
-    assert n["c"] == 3 and run.supervisor.failure["type"] == "provider_error"
-
-
-def test_risk_request_pulls_in_the_agents_it_depends_on():
-    run = go(tb(), req={**REQ, "agents": ["risk"]})
-    s = run.supervisor
-    assert s.plan == ["fundamental", "technical", "news", "risk"] and len(s.plan_notes) == 3
-    assert all(r.added_by_dependency for r in s.agent_runs if r.agent != "risk")
+def test_invalid_structure_is_rejected():
+    pytest.importorskip("langgraph")
+    from app.supervisor.nodes import default_runners
+    prov = provider()
+    runners = default_runners(prov)
+    runners["news"] = lambda s: {"unexpected": True}
+    d = run(prov, runners=runners)["final_data"]
+    assert d["agent_status"]["news"] == "unavailable" and "missing fields" in d["errors"]["news"]
 
 
-def test_only_requested_agents_run():
-    run = go(tb(), req={**REQ, "agents": ["technical"]})
-    assert run.supervisor.plan == ["technical"] and set(run.outputs) == {"technical"}
+def test_different_findings_are_recorded():
+    d = run(provider())["final_data"]
+    assert any(c["agents"] == ["technical", "fundamental"] for c in d["conflicts"])
+    assert d["technical"]["trend"] == "upward" and d["fundamental"]["flags"]
 
 
-def rising_but_loss_making():
-    p = pkg_for("ACME.NS", "Acme Ltd", 3, growth=-0.3)
-    ups = pd.Series(np.linspace(100, 200, 252), index=p["ohlcv"].index)
-    p["ohlcv"] = pd.DataFrame({"open": ups, "high": ups + 1, "low": ups - 1, "close": ups, "volume": 1000.0})
-    p["statements"]["income_statement"]["2024-03-31"]["Net Income"] = -50.0   # net loss -> weak fundamentals
-    return p
+def test_status_callback_reports_progress():
+    events = []
+    run(provider(), on_status=lambda a, s, e=None: events.append((a, s)))
+    for agent in ("fundamental", "technical", "news", "risk"):
+        assert (agent, "running") in events and (agent, "completed") in events
 
 
-def test_conflicts_are_found_and_preserved():
-    run = go(tb(rising_but_loss_making()))
-    assert run.outputs["technical"].trend == "upward" and run.outputs["fundamental"].view == "weak"
-    c = run.supervisor.conflicts
-    assert c and c[0]["detected_by"] == "risk agent" and {"technical", "fundamental"} == set(c[0]["agents"])
-    assert any("conflicting finding" in w for w in run.supervisor.warnings)
-    assert run.report_input()["conflicts"] == c          # carried to the Module 8 hand-off
+def test_provider_logs_failures_and_does_not_cache_them():
+    calls = []
 
+    def flaky(symbol):
+        calls.append(1)
+        if len(calls) == 1:
+            raise RuntimeError("x")
+        return ARTICLES
 
-def test_conflicts_still_checked_when_risk_agent_is_down():
-    def boom(pkg, outs):
-        raise RuntimeError("risk crashed")
-    run = go(tb(rising_but_loss_making(), risk=boom))
-    assert states(run)["risk"].state == "error"
-    c = run.supervisor.conflicts
-    assert c and "supervisor" in c[0]["detected_by"]
-
-
-def test_empty_request_is_rejected():
-    run = go(tb(), req={**REQ, "query": "  "})
-    assert run.supervisor.failure["type"] == "bad_request" and run.outputs == {}
+    p = provider(news=flaky)
+    with pytest.raises(RuntimeError):
+        p.news()
+    assert p.news() == ARTICLES and [e["status"] for e in p.log] == ["error", "ok"]
